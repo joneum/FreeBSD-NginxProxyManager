@@ -4,15 +4,17 @@
 # upstream release.  Usage: sh make-kits.sh <version> <output directory>
 #
 # Needs a network connection, Node.js with npm (npx fetches yarn 1), xz and
-# fetch(1).  Run it on FreeBSD amd64: the frontend toolchain (esbuild,
-# rolldown, the native TypeScript compiler) comes as prebuilt binaries for
-# the platform it is installed on.
+# fetch(1).  Run it on FreeBSD 15 or later, amd64: the frontend toolchain
+# (rolldown, lightningcss) comes as prebuilt binaries for that platform.
+# The web interface is therefore built here and not by the port: what
+# comes out is HTML, JavaScript and CSS, the same for every architecture
+# and release, so the port builds wherever the backend does.
 #
 # Result:
-#   nginx-proxy-manager-buildkit-<version>.tar.xz
+#   nginx-proxy-manager-kit-<version>.tar.xz
 #       backend/node_modules   runtime packages of the backend, without the
 #                              compiled addons (the port builds them)
-#       frontend/node_modules  packages to build the web interface
+#       frontend/dist          the web interface, built
 
 set -e
 
@@ -23,6 +25,7 @@ fi
 
 version=$1
 out=$(cd "$2" && pwd)
+here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d /tmp/npm-kits.XXXXXX)
 export HOME="${work}"
 cd "${work}"
@@ -40,11 +43,19 @@ src="${work}/nginx-proxy-manager-${version}"
 (cd "${src}/frontend" && ${yarn} install --frozen-lockfile \
     --ignore-scripts --non-interactive --no-progress)
 
+# The web interface: upstream's "yarn build", step by step.  The source
+# carries a placeholder for the version, and the messages are compiled by
+# locale-compile.mjs instead of formatjs, which is not among the packages.
+(cd "${src}/frontend" &&
+    sed -i '' -e "s|\"version\": \"2\\.0\\.0\"|\"version\": \"${version}\"|" package.json &&
+    node "${here}/locale-compile.mjs" src/locale/src src/locale/lang &&
+    node node_modules/typescript/bin/tsc &&
+    node node_modules/vite/bin/vite.js build)
+
 mkdir -p kit/backend kit/frontend
 mv "${src}/backend/node_modules" kit/backend/node_modules
-mv "${src}/frontend/node_modules" kit/frontend/node_modules
-rm -rf kit/frontend/node_modules/.vite kit/frontend/node_modules/.cache
-tar -C kit -cJf "${out}/nginx-proxy-manager-buildkit-${version}.tar.xz" backend frontend
+mv "${src}/frontend/dist" kit/frontend/dist
+tar -C kit -cJf "${out}/nginx-proxy-manager-kit-${version}.tar.xz" backend frontend
 
 rm -rf "${work}"
-(cd "${out}" && sha256 nginx-proxy-manager-buildkit-"${version}".tar.xz)
+(cd "${out}" && sha256 nginx-proxy-manager-kit-"${version}".tar.xz)
